@@ -152,6 +152,27 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/xnu-work
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
+      - name: Pin the Wi-Fi driver's FreeBSD source to its locked commit
+        # source-lock.json pins freebsd to a commit but clones the moving branch releng/15.1,
+        # which has advanced upstream; fetch the locked commit itself so fetch-sources.py accepts it.
+        working-directory: device/drivers/Ath12kWifi
+        run: |
+          python3 - <<'PYTHON'
+          import json, subprocess
+          from pathlib import Path
+          src = json.loads(Path('tools/source-lock.json').read_text())['freebsd']
+          d = Path('deps') / 'freebsd'
+          if not d.exists():
+              d.mkdir(parents=True)
+              g = lambda *a: subprocess.run(['git', '-C', str(d), *a], check=True)
+              g('init', '-q'); g('remote', 'add', 'origin', src['url'])
+              g('sparse-checkout', 'set', '--cone')
+              g('fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', src['commit'])
+              g('checkout', '-q', 'FETCH_HEAD')
+          head = subprocess.check_output(['git', '-C', str(d), 'rev-parse', 'HEAD'], text=True).strip()
+          print('freebsd', head)
+          assert head == src['commit'], (head, src['commit'])
+          PYTHON
       - name: Prepare installation
         working-directory: UniXNU
         run: |
