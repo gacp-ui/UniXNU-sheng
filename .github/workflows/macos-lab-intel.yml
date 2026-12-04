@@ -128,18 +128,26 @@ jobs:
               output.write('CLANG_BIN=' + str(toolchain) + '/\n')
           PYTHON
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
-          # Homebrew's rustup does not create the cargo/rustc proxies in ~/.cargo/bin (the Apple-silicon
-          # image ships them preinstalled). rustup acts as each tool by its invoked name, so link them.
-          rustup_bin=$(command -v rustup || echo "$(brew --prefix rustup)/bin/rustup")
-          rustup_bin=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$rustup_bin")
+          # The Intel image's ~/.cargo/bin proxies point at a removed rustup-init, and a plain symlink to Homebrew's
+          # rustup 1.29 still acts as rustup. Install the proxies so that cargo/rustc really are Rust 1.98.0, and prove it.
+          brew_rustup=$(brew --prefix rustup)/bin
+          ls -l "$brew_rustup"
+          real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$brew_rustup/rustup")
           mkdir -p "$HOME/.cargo/bin"
-          ls -l "$HOME/.cargo/bin" || true
-          for tool in cargo rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver rust-lldb rust-gdb rustup; do
-            # The Intel image leaves dangling links here (e.g. cargo), so replace them.
-            ln -sf "$rustup_bin" "$HOME/.cargo/bin/$tool"
-          done
-          "$HOME/.cargo/bin/cargo" +1.98.0 --version
-          "$HOME/.cargo/bin/rustc" +1.98.0 --version
+          tools="cargo rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver rust-lldb rust-gdb"
+          works() {
+            "$HOME/.cargo/bin/cargo" +1.98.0 --version 2>&1 | tee /dev/stderr | grep -q '^cargo 1\.98\.0' &&
+            "$HOME/.cargo/bin/rustc" +1.98.0 --version 2>&1 | tee /dev/stderr | grep -q '^rustc 1\.98\.0'
+          }
+          # 1: real copies named after each tool, as rustup's own installer lays them out.
+          for t in $tools rustup; do rm -f "$HOME/.cargo/bin/$t"; cp "$real" "$HOME/.cargo/bin/$t"; done
+          if ! works; then
+            # 2: Homebrew's own proxies.
+            for t in $tools; do rm -f "$HOME/.cargo/bin/$t"; if [ -e "$brew_rustup/$t" ]; then ln -s "$brew_rustup/$t" "$HOME/.cargo/bin/$t"; fi; done
+            works || { echo "cargo/rustc 1.98.0 proxies could not be installed" >&2; ls -l "$HOME/.cargo/bin" >&2; exit 1; }
+          fi
+          ls -l "$HOME/.cargo/bin"
+          PATH="$HOME/.cargo/bin:$PATH" python3 -c 'import shutil; print("cargo on PATH:", shutil.which("cargo"))'
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
       - name: Identify kernel SDK cache
