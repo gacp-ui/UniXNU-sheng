@@ -128,6 +128,16 @@ jobs:
               output.write('CLANG_BIN=' + str(toolchain) + '/\n')
           PYTHON
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          # Homebrew's rustup does not create the cargo/rustc proxies in ~/.cargo/bin (the Apple-silicon
+          # image ships them preinstalled). rustup acts as each tool by its invoked name, so link them.
+          rustup_bin=$(command -v rustup || echo "$(brew --prefix rustup)/bin/rustup")
+          rustup_bin=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$rustup_bin")
+          mkdir -p "$HOME/.cargo/bin"
+          for tool in cargo rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver rust-lldb rust-gdb rustup; do
+            [ -e "$HOME/.cargo/bin/$tool" ] || ln -s "$rustup_bin" "$HOME/.cargo/bin/$tool"
+          done
+          "$HOME/.cargo/bin/cargo" +1.98.0 --version
+          "$HOME/.cargo/bin/rustc" +1.98.0 --version
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
       - name: Identify kernel SDK cache
