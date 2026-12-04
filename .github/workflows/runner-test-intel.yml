@@ -1,0 +1,12 @@
+name: runner-test-intel
+on: workflow_dispatch
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - run: uname -a; sw_vers; xcodebuild -version; ls /Applications | grep Xcode; brew --prefix; df -h /; sysctl -n hw.ncpu hw.memsize
