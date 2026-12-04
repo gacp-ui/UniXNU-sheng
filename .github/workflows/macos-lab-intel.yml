@@ -108,7 +108,11 @@ jobs:
           uname -m; xcodebuild -version; df -h /
       - name: Install build tools
         run: |
-          brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw
+          brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef openssl@3 zstd
+          # The Intel image's Homebrew is older than the blacktop tap's cask format: update it before installing ipsw.
+          brew update
+          brew install blacktop/tap/ipsw || brew install --cask blacktop/tap/ipsw
+          command -v ipsw && ipsw version
           {
             echo "$HOME/.cargo/bin"
             echo "/opt/homebrew/opt/bison/bin"
