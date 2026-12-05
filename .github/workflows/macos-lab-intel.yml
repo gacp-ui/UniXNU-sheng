@@ -206,7 +206,18 @@ jobs:
       - name: Build images
         id: build-images
         working-directory: device
-        run: scripts/package.sh --os macos-27 --uefi ../uefi-sheng
+        env:
+          # No LLVM machine-outliner helpers in the arm64e Rust bridge: rust-pac-rewrite.py fails closed on an outlined
+          # tail call through a callee-saved register (br x23 in _OUTLINED_FUNCTION_37). The code is otherwise unchanged.
+          RUSTFLAGS: -C llvm-args=-enable-machine-outliner=never
+        run: |
+          # A bridge restored from the cache was built with the outliner: discard it once so it is rebuilt with RUSTFLAGS.
+          bridge=../UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/adreno-metal-bridge/macos27
+          if [ -d "$bridge" ] && [ ! -f "$bridge/.no-machine-outliner" ]; then
+            rm -f "$bridge/libadreno_metal_bridge.a" "$bridge/libadreno_metal_bridge.a.json"
+          fi
+          mkdir -p "$bridge" && touch "$bridge/.no-machine-outliner"
+          scripts/package.sh --os macos-27 --uefi ../uefi-sheng
       - name: Show build logs on failure
         if: failure() && steps.build-images.outcome == 'failure'
         run: |
