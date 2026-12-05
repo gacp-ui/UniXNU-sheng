@@ -217,7 +217,46 @@ jobs:
             rm -f "$bridge/libadreno_metal_bridge.a" "$bridge/libadreno_metal_bridge.a.json"
           fi
           mkdir -p "$bridge" && touch "$bridge/.no-machine-outliner"
-          scripts/package.sh --os macos-27 --uefi ../uefi-sheng
+          # The on-screen panic diagnostic (patch-xnu-entry-probe.py --panic-screen) must fit 0xa40 bytes of kernel padding;
+          # Xcode 26.6's clang made it 0xa4f. Compile only that file with whichever installed clang makes it smallest;
+          # every other compile goes straight to Xcode's clang. The patch script still checks the fit itself.
+          wrap="$RUNNER_TEMP/panic-cc"; mkdir -p "$wrap"
+          cat > "$wrap/clang" <<'SH'
+          #!/bin/bash
+          case " $* " in *xnu-panic-screen.c*) ;; *) exec /usr/bin/clang "$@";; esac
+          out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+          [ -n "$out" ] || exec /usr/bin/clang "$@"
+          best=""
+          for cc in /usr/bin/clang /opt/homebrew/opt/llvm@22/bin/clang /opt/homebrew/opt/llvm/bin/clang; do
+            [ -x "$cc" ] || continue
+            args=(); prev=""; for a in "$@"; do if [ "$prev" = "-o" ]; then args+=("$out.try"); else args+=("$a"); fi; prev="$a"; done
+            "$cc" "${args[@]}" || continue
+            s=$(/opt/homebrew/opt/llvm/bin/llvm-size --format=berkeley "$out.try" | tail -1 | awk '{print $1+$2+$3}')
+            echo "panic screen with $cc: $s bytes" >&2
+            if [ -z "$best" ] || [ "$s" -lt "$best" ]; then best=$s; mv -f "$out.try" "$out"; else rm -f "$out.try"; fi
+          done
+          [ -n "$best" ] || exec /usr/bin/clang "$@"
+          SH
+          chmod +x "$wrap/clang"
+          export PATH="$wrap:$PATH"
+          rm -f ../UniXNU/out/sheng/*/*/logs/payload-patch.log
+          if ! scripts/package.sh --os macos-27 --uefi ../uefi-sheng; then
+            log=$(ls ../UniXNU/out/sheng/*/*/logs/payload-patch.log 2>/dev/null | head -1)
+            cat "$log" 2>/dev/null || true
+            if [ -n "$log" ] && grep -q 'padding ends at' "$log"; then
+              # Still too large with every compiler: build without the on-screen panic text (a diagnostic only; boot is unchanged).
+              echo "::warning::panic screen does not fit the kernel padding; building without the on-screen panic diagnostic"
+              python3 - <<'PY'
+          from pathlib import Path
+          board = Path('board.toml'); text = board.read_text()
+          assert text.count('"panic_screen" = true') == 1
+          board.write_text(text.replace('"panic_screen" = true', '"panic_screen" = false'))
+          PY
+              scripts/package.sh --os macos-27 --uefi ../uefi-sheng
+            else
+              exit 1
+            fi
+          fi
       - name: Show build logs on failure
         if: failure() && steps.build-images.outcome == 'failure'
         run: |
