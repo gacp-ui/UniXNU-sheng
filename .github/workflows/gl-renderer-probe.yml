@@ -1,0 +1,65 @@
+name: macOS OpenGL renderer probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-26-intel
+    timeout-minutes: 150
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      IPSW_URL: https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw
+    steps:
+      - name: Install ipsw
+        run: |
+          brew update >/dev/null
+          brew install blacktop/tap/ipsw || brew install --cask blacktop/tap/ipsw
+          ipsw version
+      - name: Extract the dyld shared cache
+        run: |
+          mkdir -p out dsc
+          ipsw extract --help > out/extract-help.txt 2>&1 || true
+          ipsw extract --dyld --remote "$IPSW_URL" -o dsc 2>&1 | tail -40 || true
+          find dsc -name 'dyld_shared_cache_arm64e*' | head
+          if ! find dsc -name 'dyld_shared_cache_arm64e' | grep -q .; then
+            echo "remote extract did not give a cache; downloading the IPSW"
+            curl -L --retry 3 -o macos.ipsw "$IPSW_URL"
+            ipsw extract --dyld macos.ipsw -o dsc 2>&1 | tail -40
+          fi
+          find dsc -name 'dyld_shared_cache_arm64e*' | tee out/caches.txt
+      - name: Read what AppleMetalOpenGLRenderer checks before "Unknown GPU!!"
+        run: |
+          set -x
+          DSC=$(find dsc -name 'dyld_shared_cache_arm64e' | head -1)
+          echo "cache: $DSC"
+          ipsw dyld info "$DSC" --dylibs 2>/dev/null | grep -i -E "OpenGL|GLEngine|libGFXShared|AppleMetalOpenGL" | tee out/gl-images.txt
+          ipsw dyld str "$DSC" "Unknown GPU" 2>&1 | tee out/str-unknown-gpu.txt
+          ipsw dyld str "$DSC" "GPU!!" 2>&1 | head -40 | tee out/str-gpu.txt
+          IMG=$(grep -o '/System/Library/Extensions/AppleMetalOpenGLRenderer[^ ]*' out/gl-images.txt | head -1)
+          echo "image: $IMG"
+          ipsw dyld symaddr "$DSC" --image "$IMG" 2>&1 > out/symbols.txt || true
+          grep -i -E "initWithDisplayMask|gldCreateDevice|Unknown|gpuType|GPUFamily|family|vendor|deviceID|registryID|getGPU|identify" out/symbols.txt | head -80 | tee out/symbols-interesting.txt
+          ADDR=$(grep -o '0x[0-9a-f]\{9,\}' out/str-unknown-gpu.txt | head -1)
+          echo "string at $ADDR"
+          if [ -n "$ADDR" ]; then ipsw dyld xref "$DSC" "$ADDR" --image "$IMG" 2>&1 | tee out/xref.txt || ipsw dyld xref "$DSC" "$ADDR" --all 2>&1 | head -40 | tee out/xref.txt; fi
+          ipsw dyld disass "$DSC" --image "$IMG" --symbol '__ZN12GLDDeviceRec19initWithDisplayMaskEj' --demangle 2>&1 > out/initWithDisplayMask.txt || true
+          wc -l out/initWithDisplayMask.txt
+          for f in $(grep -o '0x[0-9a-f]\{9,\}' out/xref.txt | sort -u | head -6); do
+            ipsw dyld disass "$DSC" --image "$IMG" --vaddr "$f" --demangle 2>&1 > "out/func-$f.txt" || true
+            ipsw dyld a2s "$DSC" "$f" 2>&1 | tee -a out/xref-funcs.txt || true
+          done
+          # Strings and selectors the renderer uses to identify the GPU.
+          ipsw dyld extract "$DSC" "$IMG" -o ext 2>&1 | tail -3 || true
+          BIN=$(find ext -type f | head -1); echo "extracted: $BIN"
+          if [ -n "$BIN" ]; then strings -a "$BIN" | grep -i -E "gpu|agx|apple ?[mg][0-9]|family|vendor|device|registry|renderer|Unknown" | sort -u | head -200 > out/renderer-strings.txt; fi
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gl-renderer-probe
+          path: out/
+          retention-days: 3
