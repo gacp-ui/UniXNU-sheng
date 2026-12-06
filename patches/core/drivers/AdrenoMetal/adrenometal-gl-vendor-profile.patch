@@ -1,0 +1,23 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index b0e4293..d41ba66 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -6161,7 +6161,17 @@ static void fillBaseLimits(id device);
+ - (void)initGPUFamilySupport {}
+ - (void)initWorkarounds {}
+ - (NSString *)productName {return gName;}
+-- (NSString *)vendorName {char name[64]={};nmb_device_vendor_name(gDevice,name,sizeof name);return [NSString stringWithUTF8String:name];}
++// macOS's OpenGL layer (AppleMetalOpenGLRenderer, GLDDeviceRec::initWithDisplayMask) picks its renderer profile from vendorName
++// ("AMD"/"ATI", "NVIDIA", "Intel") or else from supportsFamily: Apple7/Apple5, and asserts "Unknown GPU!!" on anything else, which
++// ended every WebKit process (Safari) at collectScreenProperties. This device answers Mac2 and keeps Apple5/7 off, so that caller
++// alone is told the vendor with the desktop (Intel) profile named in it; every feature it then checks is still asked one by one.
++- (NSString *)vendorName {char name[64]={};nmb_device_vendor_name(gDevice,name,sizeof name);
++ NSString *vendor=[NSString stringWithUTF8String:name];
++ Dl_info caller;
++ if(dladdr(__builtin_return_address(0),&caller) && caller.dli_fname && strstr(caller.dli_fname,"/AppleMetalOpenGLRenderer.bundle/") &&
++    !strstr(name,"AMD") && !strstr(name,"ATI") && !strstr(name,"NVIDIA") && !strstr(name,"Intel"))
++  return [vendor stringByAppendingString:@" (Intel GL profile)"];
++ return vendor;}
+ - (MTLSize)maxThreadsPerThreadgroup {
+  uint64_t s[3]={};if(!nmb_device_max_threads_per_threadgroup(gDevice,s))NBLOG(@"native-metal: maxThreadsPerThreadgroup: %@",lastError());
+  return MTLSizeMake(s[0],s[1],s[2]);
