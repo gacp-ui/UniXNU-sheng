@@ -19,43 +19,41 @@ jobs:
           brew update >/dev/null
           brew install blacktop/tap/ipsw || brew install --cask blacktop/tap/ipsw
           ipsw version
-      - name: Extract the dyld shared cache
+      - name: Extract AppleMetalOpenGLRenderer from the system volume
         run: |
-          mkdir -p out dsc
-          ipsw extract --dyld --dyld-arch arm64e --device Mac16,1 --remote "$IPSW_URL" -o dsc 2>&1 | tail -20 || true
-          if ! find dsc -name 'dyld_shared_cache_arm64e' | grep -q .; then
-            echo "remote extract did not give a cache; downloading the IPSW"
-            curl -sL --retry 3 -o macos.ipsw "$IPSW_URL"
-            ipsw extract --dyld --dyld-arch arm64e --device Mac16,1 macos.ipsw -o dsc 2>&1 | tail -20
+          mkdir -p out fs
+          P='AppleMetalOpenGLRenderer\.bundle/Contents/(MacOS/AppleMetalOpenGLRenderer|Info\.plist)$'
+          ipsw extract --files --ranged --ranged-dmg fs --device Mac16,1 --pattern "$P" --remote "$IPSW_URL" -o fs 2>&1 | tail -20 || true
+          if ! find fs -name AppleMetalOpenGLRenderer -type f | grep -q .; then
+            ipsw extract --files --device Mac16,1 --pattern "$P" --remote "$IPSW_URL" -o fs 2>&1 | tail -20 || true
           fi
-          find dsc -name 'dyld_shared_cache_arm64e*' | tee out/caches.txt
+          if ! find fs -name AppleMetalOpenGLRenderer -type f | grep -q .; then
+            for d in sys app; do ipsw extract --files --ranged --ranged-dmg $d --device Mac16,1 --pattern "$P" --remote "$IPSW_URL" -o fs 2>&1 | tail -10 || true; done
+          fi
+          find fs -type f | tee out/extracted.txt
       - name: Read what AppleMetalOpenGLRenderer checks before "Unknown GPU!!"
         run: |
-          set -x
-          DSC=$(find dsc -name 'dyld_shared_cache_arm64e' | head -1)
-          L=AppleMetalOpenGLRenderer
-          ipsw dyld info "$DSC" --dylibs 2>&1 | grep -i -E "OpenGL|GLEngine|libGFXShared|AppleMetalOpenGL" | tee out/gl-images.txt
-          ipsw dyld macho "$DSC" $L --strings 2>&1 > out/renderer-cstrings.txt || true
-          grep -n -i -E "unknown|gpu|agx|apple|family|vendor|device|registry|renderer|qualcomm|adreno|M[0-9]" out/renderer-cstrings.txt | head -300 > out/renderer-strings-interesting.txt || true
-          ipsw dyld macho "$DSC" $L --symbols --demangle 2>&1 > out/renderer-symbols.txt || true
-          ipsw dyld macho "$DSC" $L --objc-refs 2>&1 > out/renderer-objc-refs.txt || true
-          ipsw dyld str "$DSC" "Unknown GPU!!" 2>&1 | tee out/str-unknown-gpu.txt
-          for ADDR in $(grep -o '0x[0-9a-f]\{9,\}' out/str-unknown-gpu.txt | sort -u | head -3); do
-            ipsw dyld xref "$DSC" "$ADDR" --image $L 2>&1 | tee -a out/xref.txt || true
-          done
-          ipsw dyld disass "$DSC" --symbol '__ZN12GLDDeviceRec19initWithDisplayMaskEj' --symbol-image $L --demangle 2>&1 > out/initWithDisplayMask.txt || true
-          wc -l out/*.txt
-          for f in $(grep -o '0x[0-9a-f]\{9,\}' out/xref.txt | sort -u | head -8); do
-            ipsw dyld a2s "$DSC" "$f" 2>&1 | tee -a out/xref-funcs.txt || true
-          done
-          # Disassemble each function that references the string, from its start.
-          for s in $(grep -o '0x[0-9a-f]\{9,\}' out/xref-funcs.txt | sort -u | head -8); do
-            ipsw dyld disass "$DSC" --vaddr "$s" --demangle 2>&1 > "out/func-$s.txt" || true
-          done
-          grep -n -B60 -A6 "Unknown GPU" out/func-*.txt out/initWithDisplayMask.txt 2>/dev/null | head -400 > out/around-unknown-gpu.txt || true
-          cat out/around-unknown-gpu.txt | head -250
-          cat out/renderer-strings-interesting.txt | head -120
-          ls -la out
+          BIN=$(find fs -name AppleMetalOpenGLRenderer -type f | head -1)
+          echo "binary: $BIN"; file "$BIN"
+          PL=$(find fs -name Info.plist | head -1); [ -n "$PL" ] && plutil -p "$PL" | tee out/Info.plist.txt
+          lipo -info "$BIN" || true
+          A=arm64e; lipo "$BIN" -thin arm64e -output r.bin 2>/dev/null || cp "$BIN" r.bin
+          strings -a r.bin | grep -i -E "unknown|gpu|agx|apple|family|vendor|device|plugin|libGLD|registry|renderer|qualcomm|G1[0-9]|M[0-9]" | sort -u | head -300 > out/strings.txt
+          nm -m r.bin 2>/dev/null | grep -i -E "gpu|device|plugin|family|vendor|init" | head -300 > out/nm.txt
+          otool -tvV r.bin > out/disasm.txt 2>/dev/null || true
+          wc -l out/disasm.txt
+          grep -n "Unknown GPU" out/disasm.txt | head
+          for n in $(grep -n "Unknown GPU" out/disasm.txt | cut -d: -f1 | head -4); do
+            s=$((n>220?n-220:1)); sed -n "${s},$((n+15))p" out/disasm.txt; echo "-----"
+          done > out/around-unknown-gpu.txt
+          # Also the function that picks the GPU plugin.
+          grep -n -i "libGLDPlugin\|GLDPlugin" out/disasm.txt | head -20 > out/plugin-refs.txt
+          for n in $(cut -d: -f1 out/plugin-refs.txt | head -3); do
+            s=$((n>150?n-150:1)); sed -n "${s},$((n+20))p" out/disasm.txt; echo "-----"
+          done > out/around-plugin.txt
+          echo "===== strings"; cat out/strings.txt | head -150
+          echo "===== around Unknown GPU"; cat out/around-unknown-gpu.txt | head -480
+          echo "===== plugin refs"; cat out/plugin-refs.txt; head -200 out/around-plugin.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
