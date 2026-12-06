@@ -35,62 +35,160 @@ jobs:
         run: |
           BIN=$(find fs -name AppleMetalOpenGLRenderer -type f | head -1)
           lipo "$BIN" -thin arm64e -output out/r.bin
+          python3 -m venv v && v/bin/pip install -q lief "capstone==5.0.3"
           cat > xref.py <<'PY'
-          import re, subprocess, sys, collections
-          B = sys.argv[1]
-          def run(*a):
-              return subprocess.run(a, capture_output=True, text=True).stdout
-          # C strings with addresses
-          cstr = {}
-          for sec in ("__cstring", "__oslogstring"):
-              for line in run("otool", "-arch", "arm64e", "-v", "-s", "__TEXT", sec, B).splitlines():
-                  m = re.match(r"^([0-9a-f]{8,16})\s+(.*)$", line)
-                  if m: cstr[int(m.group(1), 16)] = m.group(2)
-          # ObjC selector references: address -> selector name
-          sels = {}
-          for seg in ("__DATA", "__DATA_CONST", "__AUTH_CONST", "__AUTH"):
-              for line in run("otool", "-arch", "arm64e", "-V", "-s", seg, "__objc_selrefs", B).splitlines():
-                  m = re.match(r"^([0-9a-f]{8,16})\s+__TEXT:__objc_methname:(.*)$", line)
-                  if m: sels[int(m.group(1), 16)] = m.group(2)
-          print("cstrings", len(cstr), "selrefs", len(sels))
-          dis = run("otool", "-arch", "arm64e", "-tV", B).splitlines()
-          page = {}
-          ann = []
-          for line in dis:
-              note = ""
-              m = re.match(r"^([0-9a-f]+)\s+(\S+)\s+(.*)$", line)
-              if m:
-                  op, args = m.group(2), m.group(3)
-                  regs = [r.strip() for r in args.split(";")[0].split(",")]
-                  mp = re.search(r"adrp\s", line)
-                  if op == "adrp":
-                      pm = re.search(r"0x([0-9a-f]+)", args.split(";")[0].split(",")[1]) if "," in args else None
-                      # otool prints the page as decimal pages in some versions and as an address comment in others.
-                      c = re.search(r";\s*0x([0-9a-f]+)", args)
-                      if c: page[regs[0]] = int(c.group(1), 16)
-                  elif op == "add" and len(regs) >= 3 and regs[1] in page:
-                      im = re.search(r"#0x([0-9a-f]+)|#(\d+)", regs[2])
-                      if im:
-                          v = page[regs[1]] + (int(im.group(1), 16) if im.group(1) else int(im.group(2)))
-                          if v in cstr: note = '   ; "%s"' % cstr[v][:80]
-                          page[regs[0]] = v
-                  elif op.startswith("ldr") and len(regs) >= 2:
-                      bm = re.match(r"\[(x\d+),\s*#(0x[0-9a-f]+|\d+)\]", ",".join(regs[1:]).replace(" ", ""))
-                      if bm and bm.group(1) in page:
-                          v = page[bm.group(1)] + int(bm.group(2), 0)
-                          if v in sels: note = "   ; @selector(%s)" % sels[v]
-              ann.append(line + note)
-          targets = ["Unknown GPU!!", "BronzeMtlDevice", "vendorName", "registryID", "gpuCoreCount", "supportsFamily:"]
-          for t in targets:
-              hits = [i for i, l in enumerate(ann) if ('"%s' % t) in l or ("@selector(%s)" % t) in l]
-              print("=====", t, "hits:", len(hits))
-              for i in hits[:3]:
-                  s = i
-                  while s > 0 and not ann[s - 1].rstrip().endswith(":") and (i - s) < 260: s -= 1
-                  print("\n".join(ann[max(s - 1, 0):i + 25]))
-                  print("-----")
+          import sys, bisect, lief, capstone
+          from capstone import arm64_const as A
+
+          path = sys.argv[1]
+          fb = lief.MachO.parse(path)
+          b = fb.at(0) if hasattr(fb, "at") else fb
+          print("cpu", b.header.cpu_type, "base", hex(b.imagebase))
+          data = open(path, "rb").read()
+          print("raw 'Unknown GPU!!' offsets:", [hex(i) for i in range(len(data)) if data.startswith(b"Unknown GPU!!", i)][:5])
+
+          def sec(name, seg=None):
+              for s in b.sections:
+                  if s.name == name and (seg is None or s.segment_name == seg):
+                      return s
+              return None
+
+          # strings: start address -> text (cstring, oslogstring, methname)
+          starts, texts = [], []
+          for name in ("__cstring", "__oslogstring", "__objc_methname", "__objc_classname"):
+              for s in b.sections:
+                  if s.name != name: continue
+                  c = bytes(s.content); a = s.virtual_address; i = 0
+                  while i < len(c):
+                      j = c.find(b"\0", i)
+                      if j < 0: j = len(c)
+                      if j > i:
+                          starts.append(a + i); texts.append(c[i:j].decode("utf-8", "replace"))
+                      i = j + 1
+          order = sorted(range(len(starts)), key=lambda k: starts[k])
+          starts = [starts[k] for k in order]; texts = [texts[k] for k in order]
+          def string_at(v):
+              k = bisect.bisect_right(starts, v) - 1
+              if k >= 0 and v < starts[k] + len(texts[k]) + 1:
+                  return texts[k][v - starts[k]:]
+              return None
+          print("strings", len(starts))
+
+          def ptr_target(raw):
+              low = raw & 0xFFFFFFFFF
+              for cand in (low, low + b.imagebase, raw & 0xFFFFFFFF, (raw & 0xFFFFFFFF) + b.imagebase):
+                  if string_at(cand) is not None: return cand
+              return None
+
+          # selector refs: address -> selector name
+          selrefs = {}
+          for s in b.sections:
+              if s.name != "__objc_selrefs": continue
+              c = bytes(s.content)
+              for o in range(0, len(c) - 7, 8):
+                  t = ptr_target(int.from_bytes(c[o:o + 8], "little"))
+                  if t is not None: selrefs[s.virtual_address + o] = string_at(t)
+          print("selrefs", len(selrefs))
+
+          md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+          md.detail = True
+
+          def annotate(code, addr):
+              regs = {}; out = []
+              for ins in md.disasm(code, addr):
+                  note = ""
+                  ops = ins.operands
+                  try:
+                      if ins.id == A.ARM64_INS_ADRP:
+                          regs[ops[0].reg] = ops[1].imm
+                      elif ins.id == A.ARM64_INS_ADR:
+                          regs[ops[0].reg] = ops[1].imm
+                          s = string_at(ops[1].imm)
+                          if s is not None: note = ' ; "%s"' % s[:90]
+                      elif ins.id == A.ARM64_INS_ADD and len(ops) == 3 and ops[2].type == A.ARM64_OP_IMM and ops[1].reg in regs:
+                          v = regs[ops[1].reg] + ops[2].imm
+                          regs[ops[0].reg] = v
+                          s = string_at(v)
+                          if s is not None: note = ' ; "%s"' % s[:90]
+                          elif v in selrefs: note = " ; &@selector(%s)" % selrefs[v]
+                      elif ins.mnemonic.startswith("ldr") and len(ops) == 2 and ops[1].type == A.ARM64_OP_MEM and ops[1].mem.base in regs:
+                          v = regs[ops[1].mem.base] + ops[1].mem.disp
+                          if v in selrefs: note = " ; @selector(%s)" % selrefs[v]
+                          regs.pop(ops[0].reg, None)
+                      elif ins.mnemonic in ("bl", "b") and ops and ops[0].type == A.ARM64_OP_IMM:
+                          n = stubname.get(ops[0].imm)
+                          if n: note = " ; -> " + n
+                      else:
+                          for op in ops[:1]:
+                              if op.type == A.ARM64_OP_REG: regs.pop(op.reg, None)
+                  except Exception:
+                      pass
+                  out.append((ins.address, "%x  %-8s %s%s" % (ins.address, ins.mnemonic, ins.op_str, note)))
+              return out
+
+          # objc stubs: stub address -> objc_msgSend$selector
+          stubname = {}
+          st = sec("__objc_stubs")
+          if st:
+              lines = annotate(bytes(st.content), st.virtual_address)
+              for k, (a, l) in enumerate(lines):
+                  if (a - st.virtual_address) % 32 == 0:
+                      for _, l2 in lines[k:k + 4]:
+                          if "@selector(" in l2:
+                              stubname[a] = "objc_msgSend$" + l2.split("@selector(")[1].rstrip(")"); break
+          print("objc stubs", len(stubname))
+          # imported symbol stubs, if lief can name them
+          for s in b.sections:
+              if s.name in ("__auth_stubs", "__stubs"):
+                  try:
+                      isyms = list(b.dynamic_symbol_command.indirect_symbols)
+                      r1 = s.reserved1; size = s.reserved2 or 16
+                      for k in range(s.size // size):
+                          sym = isyms[r1 + k]
+                          stubname[s.virtual_address + k * size] = sym.name
+                  except Exception as e:
+                      print("stub naming failed", s.name, e)
+          print("named stubs total", len(stubname))
+
+          text = sec("__text", "__TEXT")
+          lines = annotate(bytes(text.content), text.virtual_address)
+          print("instructions", len(lines))
+
+          fstarts = []
+          try:
+              tseg = b.get_segment("__TEXT").virtual_address
+              fstarts = sorted(set(tseg + f for f in b.function_starts.functions))
+          except Exception as e:
+              print("function starts unavailable", e)
+          print("functions", len(fstarts))
+          addrs = [a for a, _ in lines]
+
+          def func_range(a):
+              k = bisect.bisect_right(fstarts, a) - 1
+              lo = fstarts[k] if k >= 0 else a - 0x400
+              hi = fstarts[k + 1] if k + 1 < len(fstarts) else a + 0x400
+              return lo, hi
+
+          def show(lo, hi, cap):
+              i = bisect.bisect_left(addrs, lo); n = 0
+              while i < len(lines) and lines[i][0] < hi and n < cap:
+                  print(lines[i][1]); i += 1; n += 1
+
+          done = set()
+          for target, full in (("Unknown GPU!!", 700), ("BronzeMtlDevice", 250), ("GLR_OVERRIDE_MTL_INDEX", 250),
+                               ("vendorName", 0), ("registryID", 0), ("gpuCoreCount", 0), ("supportsFamily:", 0),
+                               ("name", 0), ("architecture", 0), ("locationID", 0)):
+              hits = [a for a, l in lines if ('"' + target) in l or ("(" + target + ")") in l or ("$" + target + "\n") in (l + "\n")]
+              print("\n===== %s  hits: %d" % (target, len(hits)))
+              for a in hits[:6]:
+                  lo, hi = func_range(a)
+                  print("-- in function %x..%x" % (lo, hi))
+                  if full and lo not in done:
+                      done.add(lo); show(lo, hi, full)
+                  elif not full:
+                      show(a - 40, a + 24, 20)
           PY
-          python3 xref.py out/r.bin | tee out/xref-report.txt | head -1500
+          v/bin/python xref.py out/r.bin 2>&1 | tee out/xref-report.txt | head -2500
       - uses: actions/upload-artifact@v4
         if: always()
         with:
