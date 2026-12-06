@@ -57,6 +57,17 @@ jobs:
           ref: ${{ inputs.core_ref }}
           path: UniXNU
           submodules: recursive
+      - name: Apply device patches to the core checkout
+        # patches/core/<submodule path>/*.patch, applied in name order inside that path of the core checkout (none: nothing changes).
+        run: |
+          shopt -s nullglob
+          for dir in device/patches/core/*/ device/patches/core/*/*/; do
+            for p in "$dir"*.patch; do
+              rel=${dir#device/patches/core/}
+              echo "applying $p in UniXNU/$rel"
+              git -C "UniXNU/$rel" apply --verbose "$GITHUB_WORKSPACE/$p"
+            done
+          done
       - name: Check out firmware sources
         uses: actions/checkout@v4
         with:
