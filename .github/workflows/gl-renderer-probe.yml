@@ -90,6 +90,22 @@ jobs:
                   if t is not None: selrefs[s.virtual_address + o] = string_at(t)
           print("selrefs", len(selrefs))
 
+          def secname(v):
+              for s in b.sections:
+                  if s.virtual_address <= v < s.virtual_address + s.size: return s.name
+              return "?"
+          print("Unknown GPU section:", secname(0x50ed6))
+          for s in b.sections: print("  sec", s.segment_name, s.name, hex(s.virtual_address), hex(s.size))
+          # CFString literals: address -> text
+          cfs = {}
+          for s in b.sections:
+              if s.name != "__cfstring": continue
+              c = bytes(s.content)
+              for o in range(0, len(c) - 31, 32):
+                  t = ptr_target(int.from_bytes(c[o + 16:o + 24], "little"))
+                  if t is not None: cfs[s.virtual_address + o] = string_at(t)
+          print("cfstrings", len(cfs))
+
           md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
           md.detail = True
 
@@ -110,10 +126,13 @@ jobs:
                           regs[ops[0].reg] = v
                           s = string_at(v)
                           if s is not None: note = ' ; "%s"' % s[:90]
+                          elif v in cfs: note = ' ; @"%s"' % cfs[v][:90]
                           elif v in selrefs: note = " ; &@selector(%s)" % selrefs[v]
+                          else: note = " ; =0x%x %s" % (v, secname(v))
                       elif ins.mnemonic.startswith("ldr") and len(ops) == 2 and ops[1].type == A.ARM64_OP_MEM and ops[1].mem.base in regs:
                           v = regs[ops[1].mem.base] + ops[1].mem.disp
                           if v in selrefs: note = " ; @selector(%s)" % selrefs[v]
+                          else: note = " ; [0x%x %s]" % (v, secname(v))
                           regs.pop(ops[0].reg, None)
                       elif ins.mnemonic in ("bl", "b") and ops and ops[0].type == A.ARM64_OP_IMM:
                           n = stubname.get(ops[0].imm)
@@ -174,10 +193,15 @@ jobs:
               while i < len(lines) and lines[i][0] < hi and n < cap:
                   print(lines[i][1]); i += 1; n += 1
 
+          print("\n===== device setup function 6184..6b5c (full)")
+          show(0x6184, 0x6b5c, 1200)
+          ugr = [a for a, l in lines if "=0x50ed" in l or "Unknown GPU" in l]
+          print("Unknown GPU refs:", [hex(a) for a in ugr])
+          for a in ugr[:4]:
+                  lo, hi = func_range(a); print("\n===== Unknown GPU reference at %x in %x..%x" % (a, lo, hi))
+                  if lo != 0x6184: show(lo, hi, 900)
           done = set()
-          for target, full in (("Unknown GPU!!", 700), ("BronzeMtlDevice", 250), ("GLR_OVERRIDE_MTL_INDEX", 250),
-                               ("vendorName", 0), ("registryID", 0), ("gpuCoreCount", 0), ("supportsFamily:", 0),
-                               ("name", 0), ("architecture", 0), ("locationID", 0)):
+          for target, full in (("BronzeMtlDevice", 250), ("GLR_OVERRIDE_MTL_INDEX", 250)):
               hits = [a for a, l in lines if ('"' + target) in l or ("(" + target + ")") in l or ("$" + target + "\n") in (l + "\n")]
               print("\n===== %s  hits: %d" % (target, len(hits)))
               for a in hits[:6]:
