@@ -23,12 +23,13 @@ jobs:
         run: |
           mkdir -p out dsc
           ipsw extract --help > out/extract-help.txt 2>&1 || true
-          ipsw extract --dyld --remote "$IPSW_URL" -o dsc 2>&1 | tail -40 || true
+          ipsw extract --dyld --device Mac16,1 --remote "$IPSW_URL" -o dsc 2>&1 | tail -40 || ipsw extract --dyld -d Mac16,1 --remote "$IPSW_URL" -o dsc 2>&1 | tail -40 || true
+          grep -i -E "device|board|product" out/extract-help.txt || true
           find dsc -name 'dyld_shared_cache_arm64e*' | head
           if ! find dsc -name 'dyld_shared_cache_arm64e' | grep -q .; then
             echo "remote extract did not give a cache; downloading the IPSW"
             curl -L --retry 3 -o macos.ipsw "$IPSW_URL"
-            ipsw extract --dyld macos.ipsw -o dsc 2>&1 | tail -40
+            ipsw extract --dyld --device Mac16,1 macos.ipsw -o dsc 2>&1 | tail -40
           fi
           find dsc -name 'dyld_shared_cache_arm64e*' | tee out/caches.txt
       - name: Read what AppleMetalOpenGLRenderer checks before "Unknown GPU!!"
