@@ -1,0 +1,21 @@
+diff --git a/unixnu/payload.py b/unixnu/payload.py
+index 1f76eb2..dee9e6b 100644
+--- a/unixnu/payload.py
++++ b/unixnu/payload.py
+@@ -255,6 +255,16 @@ def build(ctx, kernel=None):
+     config = (f'version = 1\n[boot]\ntimeout = {spec.get("timeout", 3)}\ndefault = "xnu"\n{ui_block}[kits]\nautoload = false\n{loader}'
+               f'[[entry]]\nid = "xnu"\ntitle = "{spec.get("title", "UniXNU")}"\ntype = "xnu"\npath = "Payloads/kernel.macho"\n{initrd}'
+               f'args = "{line}"\n')
++    # Extra boot menu entries (board.toml [payload] variants = [{id, title, args}]): the same kernel and seed, the command line with each
++    # argument of the variant put in place of the argument of the same name (or added), so a mode is picked in the menu at every boot.
++    for variant in spec.get('variants', []):
++        vid, vtitle, vargs = variant.get('id', ''), variant.get('title', ''), list(variant.get('args', []))
++        if not re.fullmatch(r'[a-z0-9-]{1,32}', vid) or vid in ('xnu', 'install', 'reset', 'shutdown', 'tools') or not vtitle:
++            raise Error(f'board.toml [payload] variants: bad id or title in {variant!r}')
++        keys = {a.split('=', 1)[0] for a in vargs}
++        vline = check_args([t for t in line.split(' ') if t.split('=', 1)[0] not in keys] + vargs)
++        config += (f'[[entry]]\nid = {json.dumps(vid)}\ntitle = {json.dumps(vtitle)}\n'
++                   f'type = "xnu"\npath = "Payloads/kernel.macho"\n{initrd}args = "{vline}"\n')
+     install = spec.get('install')
+     if install:
+         if not data:
