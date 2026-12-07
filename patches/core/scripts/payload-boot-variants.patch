@@ -1,7 +1,7 @@
-diff --git a/unixnu/payload.py b/unixnu/payload.py
+diff --git a/scripts/unixnu/payload.py b/scripts/unixnu/payload.py
 index 1f76eb2..dee9e6b 100644
---- a/unixnu/payload.py
-+++ b/unixnu/payload.py
+--- a/scripts/unixnu/payload.py
++++ b/scripts/unixnu/payload.py
 @@ -255,6 +255,16 @@ def build(ctx, kernel=None):
      config = (f'version = 1\n[boot]\ntimeout = {spec.get("timeout", 3)}\ndefault = "xnu"\n{ui_block}[kits]\nautoload = false\n{loader}'
                f'[[entry]]\nid = "xnu"\ntitle = "{spec.get("title", "UniXNU")}"\ntype = "xnu"\npath = "Payloads/kernel.macho"\n{initrd}'
