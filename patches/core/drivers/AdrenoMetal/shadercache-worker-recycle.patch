@@ -1,0 +1,78 @@
+diff --git a/ShaderCache/ShaderCacheWorker.mm b/ShaderCache/ShaderCacheWorker.mm
+index dc9c573..59c751e 100644
+--- a/ShaderCache/ShaderCacheWorker.mm
++++ b/ShaderCache/ShaderCacheWorker.mm
+@@ -7,11 +7,29 @@
+ #include "../PrimeShaders.h"
+ #include <signal.h>
+ #include <sys/resource.h>
++#include <mach/mach.h>
++#include <mach-o/dyld.h>
++#include <errno.h>
+ 
+ static void *pluginHandle;
+ static volatile sig_atomic_t interrupted;
+ static void interruptWorker(int) {interrupted = 1;}
+ 
++// The compiler's memory grows with every pipeline a pass makes and is not given back while the process lives: on an 8 GB device a
++// whole pass made ShaderCacheWorker the largest process of every Jetsam event until the window manager was killed (a lit black screen).
++// Past kRecycleMB the pass stops between functions (each made function is already recorded, so nothing is lost) and the worker
++// replaces itself with a fresh copy that resumes where it stopped. A copy must make kRecycleMinMade functions before it may recycle,
++// so a footprint that starts above the limit cannot loop.
++static const uint64_t kRecycleMB = 1536;
++static const uint32_t kRecycleMinMade = 32;
++static volatile sig_atomic_t recycle;
++static uint64_t footprintMB() {
++    task_vm_info_data_t info = {};
++    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
++    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
++    return info.phys_footprint >> 20;
++}
++
+ extern "C" const char *nmb_runtime_build() {
+     auto build = reinterpret_cast<const char *(*)()>(dlsym(pluginHandle, "nmb_runtime_build"));
+     return build ? build() : "unknown";
+@@ -76,7 +94,21 @@ int main(int argc, const char **argv) {
+             saveState(@"failed", {}, {}, @"AdrenoMetal is unavailable");
+             return 69;
+         }
+-        prime::cancelled = [] {return interrupted || access(SCPath(@"shader-cache.stop").fileSystemRepresentation, F_OK) == 0;};
++        static const uint32_t madeAtStart = native_prime_made;
++        prime::cancelled = [] {
++            if (interrupted || access(SCPath(@"shader-cache.stop").fileSystemRepresentation, F_OK) == 0) return true;
++            if (recycle) return true;
++            if (native_prime_made - madeAtStart >= kRecycleMinMade) {
++                const uint64_t mb = footprintMB();
++                if (mb >= kRecycleMB) {
++                    recycle = 1;
++                    fprintf(stderr, "Shader Cache - %llu MB in use after %u functions: continuing in a fresh worker\n",
++                            (unsigned long long)mb, (unsigned)(native_prime_made - madeAtStart));
++                    return true;
++                }
++            }
++            return false;
++        };
+         prime::progress = [](const std::string &library, const std::string &function) {
+             saveState(prime::stopping() ? @"stopping" : @"running", library, function);
+         };
+@@ -84,6 +116,20 @@ int main(int argc, const char **argv) {
+             ? "/System/Library/Extensions/NativeAdrenoMetal.primelist"
+             : "/Library/GPUBundles/NativeAdrenoMetal.primelist";
+         prime::run(device, SCStorage.fileSystemRepresentation, 0, primeList, true);
++        if (recycle && !interrupted && access(SCPath(@"shader-cache.stop").fileSystemRepresentation, F_OK) != 0) {
++            char exe[PATH_MAX] = {};
++            uint32_t size = sizeof exe;
++            if (_NSGetExecutablePath(exe, &size) == 0) {
++                activity.end();
++                saveState(@"running");
++                close(lock);
++                fflush(stderr);
++                const char *again[] = {exe, "--run", nullptr};
++                execv(exe, (char *const *)again);
++                fprintf(stderr, "Shader Cache - could not start a fresh worker - %d\n", errno);
++                lock = open(SCPath(@"shader-cache.lock").fileSystemRepresentation, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
++            }
++        }
+         activity.end();
+         fprintf(stderr, "Shader Cache - restored normal idle sleep policy\n");
+         saveState(prime::stopping() ? @"stopped" : native_prime_pass_complete == 1 ? @"complete" : @"incomplete");
