@@ -1,0 +1,45 @@
+diff --git a/PrimeShaders.h b/PrimeShaders.h
+index 7e52bf1..37a4911 100644
+--- a/PrimeShaders.h
++++ b/PrimeShaders.h
+@@ -43,6 +43,8 @@ extern "C" void native_bridge_metal_quiet_problems(bool);
+ namespace prime {
+ static std::function<void(const std::string &, const std::string &)> progress;
+ static std::function<bool()> cancelled;
++// Libraries a caller leaves out of the pass (counted as excluded, never compiled by it).
++static std::function<bool(const std::string &)> excluded;
+ static bool stopping() {return cancelled && cancelled();}
+ static void report(const std::string &library = {}, const std::string &function = {}) {
+     if (progress) progress(library, function);
+@@ -508,6 +510,7 @@ static void run(id<MTLDevice> device, std::string root, unsigned delaySeconds, c
+     }
+ #endif
+     auto selected = [&](const std::string &path) {
++        if (excluded && excluded(path)) return false;
+ #if TARGET_OS_OSX
+         return wholeSystem ? !libraryOfDriverBundle(path) && !binaryArchives.count(path) : libraryOfLoadedBundle(path);
+ #else
+diff --git a/ShaderCache/ShaderCacheWorker.mm b/ShaderCache/ShaderCacheWorker.mm
+index 7371060..c69b1d4 100644
+--- a/ShaderCache/ShaderCacheWorker.mm
++++ b/ShaderCache/ShaderCacheWorker.mm
+@@ -109,6 +109,19 @@ int main(int argc, const char **argv) {
+             }
+             return false;
+         };
++        // Machine-learning libraries (matrix and tensor kernels for Core ML, Vision and photo analysis) hold most of the pass's functions
++        // but no part of drawing a window or opening an app; many of their kernels need Apple GPU matrix instructions this driver
++        // refuses. The pass leaves them out so the libraries that shape everyday use are ready sooner; they still compile on first use.
++        prime::excluded = [](const std::string &path) {
++            static const char *const kMachineLearning[] = {
++                "/MetalPerformanceShaders.framework/", "/MetalPerformanceShadersGraph.framework/", "/MLCompute.framework/",
++                "/ComputeGraph.framework/", "/Espresso.framework/", "/CoreML.framework/", "/Vision.framework/", "/VisionCore.framework/",
++                "/VisionKitCore.framework/", "/MediaAnalysis.framework/", "/VisualIntelligenceCore.framework/",
++                "/CorePhotogrammetry.framework/", "/PhotosGenerativeServices.framework/", "/GESS.framework/",
++            };
++            for (const char *name : kMachineLearning) if (path.find(name) != std::string::npos) return true;
++            return false;
++        };
+         prime::progress = [](const std::string &library, const std::string &function) {
+             saveState(prime::stopping() ? @"stopping" : @"running", library, function);
+         };
