@@ -209,14 +209,34 @@ jobs:
           uname -m; df -h /
 
       - name: Install build tools
+        env:
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd glslang
+          # Homebrew no longer ships Intel macOS bottles of the current LLVM (llvm/lld 23 would build from source for hours).
+          # The runner image already has LLVM 20 (llvm@20); lld@20 has an Intel bottle. Point the llvm/lld paths the build uses at them.
+          brew --prefix llvm@20 >/dev/null
+          brew install lld@20 dtc mtools bison unifdef
+          LLVM_PREFIX=$(brew --prefix llvm@20)
+          LLD_PREFIX=$(brew --prefix lld@20)
+          [ -x "$LLVM_PREFIX/bin/clang" ] && [ -x "$LLD_PREFIX/bin/lld-link" ] || { echo "LLVM 20 or lld 20 missing" >&2; exit 1; }
+          opt=$(brew --prefix)/opt
+          for pair in "llvm:$LLVM_PREFIX" "lld:$LLD_PREFIX"; do
+            name=${pair%%:*}; target=${pair#*:}
+            if [ -e "$opt/$name" ] && [ "$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$opt/$name")" != "$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$target")" ]; then
+              sudo rm -rf "$opt/$name"
+            fi
+            [ -e "$opt/$name" ] || ln -s "$target" "$opt/$name"
+          done
+          ls -l "$opt/llvm" "$opt/lld"
+          /opt/homebrew/opt/llvm/bin/clang --version | head -1
+          /opt/homebrew/opt/lld/bin/lld-link --version
+          for t in llvm-objcopy llvm-nm llvm-size llvm-lib llvm-rc; do [ -x "$LLVM_PREFIX/bin/$t" ] || { echo "missing $t" >&2; exit 1; }; done
           # The Intel image's Homebrew is older than the blacktop tap's cask format: update it before installing ipsw.
           brew update
           brew install blacktop/tap/ipsw || brew install --cask blacktop/tap/ipsw
           command -v ipsw && ipsw version
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
+          for t in cmake ninja pkgconf zstd dtc mcopy bison unifdef; do command -v "$t" >/dev/null || { echo "missing $t" >&2; exit 1; }; done
           BISON_PREFIX=$(brew --prefix bison)
           # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
           {
@@ -233,37 +253,21 @@ jobs:
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
 
-          RUST_CHANNEL="stable"
-          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
-            PARSED=$(python3 - <<'PY'
-          import tomllib
-          from pathlib import Path
-          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
-          print(tc.get('channel', 'stable'))
-          PY
-            )
-            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
-          fi
+          # Rust from rustup's own installer (the Intel image's ~/.cargo proxies are broken; Homebrew's rust builds from source).
           # NativeMetal's builder prefers an installed Rust 1.98.0 (scripts/build-native-metal-plugin.py), as the earlier Intel builds used.
-          [ "$RUST_CHANNEL" = stable ] && RUST_CHANNEL=1.98.0
-          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
-          # The Intel image's ~/.cargo/bin proxies point at a removed rustup-init, and a plain symlink to Homebrew's
-          # rustup still acts as rustup. Install the proxies so that cargo/rustc really are the chosen Rust, and prove it.
-          brew_rustup=$(brew --prefix rustup)/bin
-          real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$brew_rustup/rustup")
-          mkdir -p "$HOME/.cargo/bin"
-          tools="cargo rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver rust-lldb rust-gdb"
-          works() {
-            "$HOME/.cargo/bin/cargo" +"$RUST_CHANNEL" --version 2>&1 | tee /dev/stderr | grep -qF "cargo $RUST_CHANNEL" &&
-            "$HOME/.cargo/bin/rustc" +"$RUST_CHANNEL" --version 2>&1 | tee /dev/stderr | grep -qF "rustc $RUST_CHANNEL"
-          }
-          for t in $tools rustup; do rm -f "$HOME/.cargo/bin/$t"; cp "$real" "$HOME/.cargo/bin/$t"; done
-          if ! works; then
-            for t in $tools; do rm -f "$HOME/.cargo/bin/$t"; if [ -e "$brew_rustup/$t" ]; then ln -s "$brew_rustup/$t" "$HOME/.cargo/bin/$t"; fi; done
-            works || { echo "cargo/rustc $RUST_CHANNEL proxies could not be installed" >&2; ls -l "$HOME/.cargo/bin" >&2; exit 1; }
+          RUST_CHANNEL=1.98.0
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 -c 'import tomllib;print(tomllib.load(open("NativeMetal/rust-toolchain.toml","rb")).get("toolchain",{}).get("channel",""))')
+            [ -n "$PARSED" ] && [ "$PARSED" != stable ] && RUST_CHANNEL="$PARSED"
           fi
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+          RUSTUP_INIT_SKIP_PATH_CHECK=yes sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --profile minimal --default-toolchain "$RUST_CHANNEL" -c rust-src
           "$HOME/.cargo/bin/rustup" default "$RUST_CHANNEL"
-          ls -l "$HOME/.cargo/bin"
+          "$HOME/.cargo/bin/cargo" +"$RUST_CHANNEL" --version | grep -F "cargo $RUST_CHANNEL"
+          "$HOME/.cargo/bin/rustc" +"$RUST_CHANNEL" --version | grep -F "rustc $RUST_CHANNEL"
+          "$HOME/.cargo/bin/rustup" component list --installed --toolchain "$RUST_CHANNEL" | grep -F rust-src
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Identify kernel SDK cache
         id: kernel-sdk
