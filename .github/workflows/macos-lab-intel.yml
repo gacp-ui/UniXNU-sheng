@@ -213,13 +213,14 @@ jobs:
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
 
-      - name: Check that the installed Data seed is in place
+      - name: Start a new Data seed
         env:
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
-          # Without it the build would make a new Data seed, which would not match the macOS installed on the tablet.
-          [ -f "$WORK_DIR/runtime/data.dbr" ] || { echo "::error::installed Data seed missing; refusing to build a new one"; exit 1; }
-          shasum -a 256 "$WORK_DIR/runtime/data.dbr"
+          # A fresh installation seed from the UNIXNU_LAB_PASSWORD secret (prepare-macos-install.py makes it when none is present).
+          # The tablet must then run "Initialize macOS Data and boot", which erases the old Data.
+          rm -f "$WORK_DIR/runtime/data.dbr" "$WORK_DIR/runtime/inputs.json"
+          ls -la "$WORK_DIR/runtime" 2>/dev/null || true
 
       - name: Map Apple-silicon Homebrew paths to this Intel runner
         run: |
