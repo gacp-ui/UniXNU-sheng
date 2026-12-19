@@ -1,0 +1,192 @@
+diff --git a/scripts/build-native-metal-plugin.py b/scripts/build-native-metal-plugin.py
+index 772cfd4..6628b6b 100755
+--- a/scripts/build-native-metal-plugin.py
++++ b/scripts/build-native-metal-plugin.py
+@@ -655,6 +655,159 @@ def ensure_desktop_seed_air_cache_tar(source: Path, mesa_src: Path, mesa_host: P
+             return cached_tar
+ 
+ 
++# Full-OS seed pack (NATIVE_METAL_FULL_OS_SEED=1): every AIR .metallib of the OS image, precompiled into one
++# NMAIRPK1 file (Contents/Resources/air-cache.nmpack), which the driver maps read-only in every process.
++# Machine-learning libraries are left out (large, slow to compile, rarely drawn with); a library whose shaders the
++# compiler rejects or that runs past the per-library limit is skipped and the rest still go in. Any failure of the
++# pass leaves the bundle as before (desktop seed only).
++FULL_OS_SEED_TOPS = ('System', 'Library', 'Applications')
++FULL_OS_SEED_SKIP = ('mlx', 'espresso', 'coreml', 'mlcompute', 'metalperformanceshadersgraph', 'gess',
++                     'anecompiler', 'mlassetio', 'neuralnetworks', 'mpsgraph', 'mpsneuralnetwork')
++FULL_OS_SEED_MAX_FILE = 96 * 1024 * 1024
++FULL_OS_SEED_MAX_PACK = 112 * 1024 * 1024
++
++
++def ensure_full_os_seed_pack(source: Path, mesa_src: Path, mesa_host: Path, tools: dict,
++                             explicit_os_root: Path | None,
++                             seed_cache_dir: Path = DEFAULT_SEED_CACHE_DIR) -> Path | None:
++    import time
++    air_dir = source / 'cpp/air-to-nir'
++    precomp_cpp = air_dir / 'tools/nm_air_precompile.cpp'
++    packer = air_dir / 'tools/pack_air_cache.py'
++    air_srcs = sorted((air_dir / 'src').glob('*.cpp')) if (air_dir / 'src').is_dir() else []
++    if not precomp_cpp.is_file() or not packer.is_file() or not air_srcs:
++        print('[full-seed] precompiler or packer missing; skipped', flush=True)
++        return None
++    budget = int(os.environ.get('NATIVE_METAL_FULL_OS_SEED_BUDGET', '5400'))
++    per_lib = int(os.environ.get('NATIVE_METAL_FULL_OS_SEED_TIMEOUT', '240'))
++    compiler_hash = hashlib.sha256(b'full-os-seed-v1')
++    compiler_hash.update(EXPECTED_MESA_COMMIT.encode())
++    for p in sorted([*air_srcs, *sorted((air_dir / 'include/air_to_nir').glob('*.h*')),
++                     *sorted((air_dir / 'src').glob('*.h*')), precomp_cpp, packer]):
++        compiler_hash.update(p.relative_to(source).as_posix().encode())
++        compiler_hash.update(p.read_bytes())
++
++    with resolve_macos27_os_root(explicit_os_root) as os_root:
++        if os_root is None:
++            print('[full-seed] no macOS 27.3 OS image; skipped', flush=True)
++            return None
++        slices_by_sha: dict[str, tuple[str, bytes]] = {}
++        skipped_ml = skipped_big = 0
++        for top in FULL_OS_SEED_TOPS:
++            base = os_root / top
++            if not base.is_dir():
++                continue
++            for ml in sorted(base.rglob('*.metallib')):
++                try:
++                    if ml.is_symlink() or not ml.is_file():
++                        continue
++                    rel = ml.relative_to(os_root).as_posix()
++                    if any(s in rel.lower() for s in FULL_OS_SEED_SKIP):
++                        skipped_ml += 1
++                        continue
++                    if ml.stat().st_size > FULL_OS_SEED_MAX_FILE:
++                        skipped_big += 1
++                        continue
++                    sl = extract_mtlb_slice(ml)
++                except (OSError, ValueError, struct.error):
++                    continue
++                if sl is None:
++                    continue
++                digest = hashlib.sha256(sl).hexdigest()
++                slices_by_sha.setdefault(digest, (rel, sl))
++        print(f'[full-seed] {len(slices_by_sha)} unique AIR libraries '
++              f'(left out: {skipped_ml} machine-learning, {skipped_big} over {FULL_OS_SEED_MAX_FILE >> 20} MiB)', flush=True)
++        if not slices_by_sha:
++            return None
++        key = compiler_hash.copy()
++        for digest in sorted(slices_by_sha):
++            key.update(digest.encode())
++        seed_key = key.hexdigest()
++        seed_cache_dir.mkdir(parents=True, exist_ok=True)
++        cached = seed_cache_dir / f'air-cache-full-{seed_key[:16]}.nmpack'
++        if cached.is_file() and cached.stat().st_size > 16:
++            print(f'[full-seed] reusing {cached}', flush=True)
++            return cached
++
++        ensure_host_mesa_compiler_archives(mesa_host, mesa_src, tools)
++        with tempfile.TemporaryDirectory(prefix='nm-air-full-', dir=seed_cache_dir) as td:
++            td_path = Path(td)
++            worker = td_path / 'nm_air_precompile'
++            run([
++                tools['clang++'], '-isysroot', tools['sdk'], '-std=c++20', '-O3', '-DNDEBUG',
++                '-Wall', '-Wextra', '-Werror',
++                '-DHAVE_FUNC_ATTRIBUTE_PACKED=1', '-DNM_AIR_HAS_MESA=1',
++                '-DUTIL_ARCH_LITTLE_ENDIAN=1', '-DUTIL_ARCH_BIG_ENDIAN=0',
++                '-DHAVE_PTHREAD=1', '-DHAVE_TIMESPEC_GET=1', '-DHAVE_STRUCT_TIMESPEC=1',
++                '-I', source / 'schema/include', '-I', air_dir / 'include', '-I', air_dir / 'src',
++                '-isystem', mesa_src / 'include', '-isystem', mesa_src / 'src',
++                '-isystem', mesa_src / 'src/compiler', '-isystem', mesa_src / 'src/compiler/nir',
++                '-isystem', mesa_src / 'src/freedreno', '-isystem', mesa_src / 'src/freedreno/common',
++                '-isystem', mesa_src / 'src/freedreno/ir3',
++                '-isystem', mesa_host / 'src', '-isystem', mesa_host / 'src/compiler',
++                '-isystem', mesa_host / 'src/compiler/nir', '-isystem', mesa_host / 'src/freedreno/ir3',
++                '-isystem', mesa_host / 'src/freedreno/isa',
++                *air_srcs, precomp_cpp, *[mesa_host / rel for rel in MESA_COMPILER_ARCHIVES],
++                '-lpthread', '-lz', '-o', worker,
++            ])
++            slices_dir = td_path / 'slices'
++            out_cache = td_path / 'air-cache'
++            slices_dir.mkdir()
++            out_cache.mkdir()
++            items = []
++            # Largest first, so the long ones start early and the budget cuts the small tail.
++            for digest, (rel, sl) in sorted(slices_by_sha.items(), key=lambda kv: -len(kv[1][1])):
++                sp = slices_dir / f'{digest}.metallib'
++                sp.write_bytes(sl)
++                items.append((rel, sp))
++            slices_by_sha.clear()
++            clean_env = clean_compiler_env()
++            deadline = time.monotonic() + budget
++            stats = {'ok': 0, 'failed': 0, 'timeout': 0, 'not_started': 0}
++
++            def _one(item):
++                rel, sp = item
++                if time.monotonic() > deadline:
++                    return 'not_started'
++                try:
++                    subprocess.run([str(worker), str(sp), '--cache-dir', str(out_cache), '--fs-desc-set-1'],
++                                   env=clean_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
++                                   timeout=per_lib, check=True)
++                    return 'ok'
++                except subprocess.TimeoutExpired:
++                    print(f'[full-seed] timeout: {rel}', flush=True)
++                    return 'timeout'
++                except subprocess.CalledProcessError as error:
++                    print(f'[full-seed] exit {error.returncode}: {rel}', flush=True)
++                    return 'failed'
++
++            started = time.monotonic()
++            with concurrent.futures.ThreadPoolExecutor(max_workers=max(2, os.cpu_count() or 2)) as pool:
++                for n, result in enumerate(pool.map(_one, items), 1):
++                    stats[result] += 1
++                    if n % 25 == 0:
++                        print(f'[full-seed] {n}/{len(items)} libraries, {int(time.monotonic() - started)} s', flush=True)
++            for tmp in out_cache.rglob('*.tmp*'):
++                tmp.unlink(missing_ok=True)
++            entries = sorted(out_cache.rglob('*.nmir3'))
++            raw = sum(f.stat().st_size for f in entries)
++            print(f'[full-seed] libraries {stats}; {len(entries)} shaders, {raw >> 20} MiB raw', flush=True)
++            if not entries:
++                return None
++            if raw > FULL_OS_SEED_MAX_PACK:
++                print(f'[full-seed] {raw >> 20} MiB is over the {FULL_OS_SEED_MAX_PACK >> 20} MiB limit; skipped', flush=True)
++                return None
++            tmp_pack = td_path / 'air-cache.nmpack'
++            run([sys.executable, packer, '--stage-dir', out_cache, '--out', tmp_pack])
++            require(tmp_pack.read_bytes()[:8] == b'NMAIRPK1', 'full-OS seed pack has no NMAIRPK1 header')
++            (seed_cache_dir / f'air-cache-full-{seed_key[:16]}.json').write_text(json.dumps(
++                {'seed_key': seed_key, 'libraries': len(items), **stats, 'shaders': len(entries),
++                 'raw_bytes': raw, 'pack_bytes': tmp_pack.stat().st_size}, indent=2) + '\n')
++            os.replace(tmp_pack, cached)
++            print(f'[full-seed] built {cached} ({cached.stat().st_size >> 20} MiB)', flush=True)
++            return cached
++
++
+ @contextlib.contextmanager
+ def gzip_deterministic_tar(path: Path):
+     import gzip
+@@ -1089,6 +1242,19 @@ def build_bundle(source: Path, out_bundle: Path, mesa_arm64e: Path, mesa_src: Pa
+         require(air_cache_entries > 0, f'No .nmir3 entries found in {effective_air_tar}')
+         print(f'Seeded {air_cache_entries} precompiled .nmir3 entries into {cache_dst}', flush=True)
+ 
++    full_pack_sha256 = None
++    if tcfg['macos'] and not no_seed_cache and os.environ.get('NATIVE_METAL_FULL_OS_SEED') == '1':
++        try:
++            full_pack = ensure_full_os_seed_pack(source, mesa_src, mesa_host, tools, os_root)
++        except Exception as error:  # the desktop seed stays; the full pack is an addition
++            print(f'[full-seed] pass failed ({error!r}); the bundle keeps the desktop seed only', flush=True)
++            full_pack = None
++        if full_pack is not None:
++            shutil.copyfile(full_pack, res_dir / 'air-cache.nmpack')
++            (res_dir / 'air-cache.nmpack').chmod(0o644)
++            full_pack_sha256 = hashlib.sha256(full_pack.read_bytes()).hexdigest()
++            print(f'Seeded full-OS shader pack into {res_dir / "air-cache.nmpack"} (sha256 {full_pack_sha256})', flush=True)
++
+     hygiene = audit_post_link_macho(exe, tools['otool'], tools['nm'], allow_exceptions=debug)
+     gpu_build = {
+         'backend': 'native_adreno740',
+@@ -1106,6 +1272,7 @@ def build_bundle(source: Path, out_bundle: Path, mesa_arm64e: Path, mesa_src: Pa
+         'cxx_objc_personality_imports': hygiene['cxx_objc_personality_imports'],
+         'air_cache_entries': air_cache_entries,
+         'air_cache_tar_sha256': air_cache_tar_sha256,
++        'air_seed_pack_sha256': full_pack_sha256,
+         'page_size': pagesize,
+     }
+     (res_dir / 'gpu-build.json').write_text(json.dumps(gpu_build, indent=2) + '\n')
