@@ -146,6 +146,26 @@ jobs:
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
 
+      - name: Free disk space on the Intel runner
+        # The macOS 27.3 OS image is 10.9 GB encrypted plus as much decrypted; the runner lost contact when the disk ran out.
+        run: |
+          df -h /
+          [ -n "$DEVELOPER_DIR" ] && [ -d "$DEVELOPER_DIR" ] || { echo "DEVELOPER_DIR not set" >&2; exit 1; }
+          keep=$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$DEVELOPER_DIR/../..")
+          for x in /Applications/Xcode*.app; do
+            [ "$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$x")" = "$keep" ] && continue
+            [ -L "$x" ] && continue
+            echo "removing $x"; sudo rm -rf "$x"
+          done
+          xcrun simctl delete all >/dev/null 2>&1 || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* "$HOME/Library/Developer/CoreSimulator" \
+            "$HOME/Library/Android" /usr/local/share/android-sdk "$HOME/.dotnet" /usr/local/share/dotnet "$HOME/.ghcup" \
+            /usr/local/miniconda "$RUNNER_TOOL_CACHE/CodeQL" "$RUNNER_TOOL_CACHE/go" "$RUNNER_TOOL_CACHE/node" \
+            "$RUNNER_TOOL_CACHE/PyPy" "$RUNNER_TOOL_CACHE/Ruby" /usr/local/lib/node_modules 2>/dev/null || true
+          ls -d /Applications/Xcode*.app
+          "$DEVELOPER_DIR/usr/bin/xcodebuild" -version
+          df -h /
+
       - name: Restore the installed Data seed of the previous (Intel) builds
         # The tablet's macOS Data was installed from this seed; a new seed would not match it. Same key and paths as the earlier builds saved.
         id: old-seed
@@ -344,6 +364,20 @@ jobs:
           SH
           chmod +x "$wrap/clang"
           export PATH="$wrap:$PATH"
+          # Disk watch: log free space every minute, and drop an AEA archive once its decrypted image is recorded
+          # (unixnu ipsw.disk_image accepts the decrypted image with its records; the archive is no longer read).
+          (
+            while sleep 60; do
+              echo "[disk] $(df -h / | tail -1 | awk '{print $4" free of "$2}') $(date -u +%H:%M)"
+              for rec in ../UniXNU/out/ipsw/*/*.dmg.json; do
+                [ -f "$rec" ] || continue
+                aea=${rec%.json}.aea
+                if [ -f "$aea" ] && [ -f "$aea.json" ]; then rm -f "$aea" && echo "[disk] removed $aea after its decryption"; fi
+              done
+            done
+          ) &
+          watcher=$!
+          trap 'kill $watcher 2>/dev/null || true' EXIT
           build() {
             scripts/package.sh --os macos-27 --page-size "$PAGE_SIZE" --ram "$RAM" --gpu-backend native \
               --unixnu ../UniXNU --uefi ../uefi-sheng
