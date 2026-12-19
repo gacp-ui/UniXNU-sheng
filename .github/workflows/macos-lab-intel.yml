@@ -238,7 +238,16 @@ jobs:
           brew --prefix llvm@20 >/dev/null
           # --ignore-dependencies: pour the bottles without upgrading the image's cmake/zstd/xz from source (about 30 min).
           brew install --ignore-dependencies lld@20 dtc bison unifdef
-          brew install --ignore-dependencies mtools
+          # mtools has no Intel bottle; build it from the first GNU mirror that answers (ftp.gnu.org timed out).
+          mv=4.0.50; mdir="$HOME/.local/mtools"
+          for url in https://ftpmirror.gnu.org/mtools https://mirrors.kernel.org/gnu/mtools https://ftp.gnu.org/gnu/mtools \
+                     https://mirror.us-midwest-1.nexcess.net/gnu/mtools https://mirrors.ocf.berkeley.edu/gnu/mtools; do
+            curl -fL --retry 3 --connect-timeout 20 -o "$RUNNER_TEMP/mtools.tar.gz" "$url/mtools-$mv.tar.gz" && break
+          done
+          tar -xzf "$RUNNER_TEMP/mtools.tar.gz" -C "$RUNNER_TEMP"
+          ( cd "$RUNNER_TEMP/mtools-$mv" && ./configure --prefix="$mdir" --disable-floppyd --without-x >/dev/null && make -j4 >/dev/null && make install >/dev/null )
+          export PATH="$mdir/bin:$PATH"; echo "$mdir/bin" >> "$GITHUB_PATH"
+          mcopy --version | head -1
           LLVM_PREFIX=$(brew --prefix llvm@20)
           LLD_PREFIX=$(brew --prefix lld@20)
           [ -x "$LLVM_PREFIX/bin/clang" ] && [ -x "$LLD_PREFIX/bin/lld-link" ] || { echo "LLVM 20 or lld 20 missing" >&2; exit 1; }
