@@ -32,6 +32,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: macos-lab-intel-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
@@ -211,6 +212,19 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
+
+      - name: Fetch the installed Data seed from its build's artifact when no cache carries it
+        # Caches are per branch; run 50498546231 (update-v3) made the seed the tablet was initialized from.
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f "$WORK_DIR/runtime/data.dbr" ] && exit 0
+          dl="$RUNNER_TEMP/seed-artifact"; mkdir -p "$dl"
+          gh run download 50498546231 -R "$GITHUB_REPOSITORY" -n sheng-macos-27-16k -D "$dl"
+          mkdir -p "$WORK_DIR/runtime"
+          mv "$dl/data.dbr" "$WORK_DIR/runtime/data.dbr"
+          rm -rf "$dl"
 
       - name: Check that the installed Data seed is in place
         env:
