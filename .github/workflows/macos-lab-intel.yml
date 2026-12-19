@@ -262,10 +262,12 @@ jobs:
           gv=16.7.0
           curl -fsSL -o "$RUNNER_TEMP/glslang.zip" "https://github.com/KhronosGroup/glslang/releases/download/$gv/glslang-$gv-macos-universal-release.zip"
           mkdir -p "$RUNNER_TEMP/glslang" && unzip -q -o "$RUNNER_TEMP/glslang.zip" -d "$RUNNER_TEMP/glslang"
-          gval=$(find "$RUNNER_TEMP/glslang" -name glslangValidator -type f | head -1)
-          [ -n "$gval" ] || { echo "glslangValidator missing in the release" >&2; exit 1; }
-          chmod +x "$gval"; "$gval" --version
-          dirname "$gval" >> "$GITHUB_PATH"
+          # The release ships bin/glslang with glslangValidator as a symlink to it.
+          gdir="$RUNNER_TEMP/glslang/bin"
+          [ -f "$gdir/glslang" ] || { echo "glslang missing in the release" >&2; exit 1; }
+          chmod +x "$gdir/glslang"; ln -sf glslang "$gdir/glslangValidator"
+          "$gdir/glslangValidator" --version
+          echo "$gdir" >> "$GITHUB_PATH"
           for t in cmake ninja pkgconf zstd dtc mcopy bison unifdef; do command -v "$t" >/dev/null || { echo "missing $t" >&2; exit 1; }; done
           BISON_PREFIX=$(brew --prefix bison)
           # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
