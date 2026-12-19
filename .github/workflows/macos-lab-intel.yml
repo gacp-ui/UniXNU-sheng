@@ -236,7 +236,9 @@ jobs:
           # Homebrew no longer ships Intel macOS bottles of the current LLVM (llvm/lld 23 would build from source for hours).
           # The runner image already has LLVM 20 (llvm@20); lld@20 has an Intel bottle. Point the llvm/lld paths the build uses at them.
           brew --prefix llvm@20 >/dev/null
-          brew install lld@20 dtc mtools bison unifdef
+          # --ignore-dependencies: pour the bottles without upgrading the image's cmake/zstd/xz from source (about 30 min).
+          brew install --ignore-dependencies lld@20 dtc bison unifdef
+          brew install --ignore-dependencies mtools
           LLVM_PREFIX=$(brew --prefix llvm@20)
           LLD_PREFIX=$(brew --prefix lld@20)
           [ -x "$LLVM_PREFIX/bin/clang" ] && [ -x "$LLD_PREFIX/bin/lld-link" ] || { echo "LLVM 20 or lld 20 missing" >&2; exit 1; }
@@ -256,6 +258,14 @@ jobs:
           brew update
           brew install blacktop/tap/ipsw || brew install --cask blacktop/tap/ipsw
           command -v ipsw && ipsw version
+          # glslangValidator for the Mesa build of NativeMetal: Khronos' universal macOS release (Homebrew would build it from source).
+          gv=16.7.0
+          curl -fsSL -o "$RUNNER_TEMP/glslang.zip" "https://github.com/KhronosGroup/glslang/releases/download/$gv/glslang-$gv-macos-universal-release.zip"
+          mkdir -p "$RUNNER_TEMP/glslang" && unzip -q -o "$RUNNER_TEMP/glslang.zip" -d "$RUNNER_TEMP/glslang"
+          gval=$(find "$RUNNER_TEMP/glslang" -name glslangValidator -type f | head -1)
+          [ -n "$gval" ] || { echo "glslangValidator missing in the release" >&2; exit 1; }
+          chmod +x "$gval"; "$gval" --version
+          dirname "$gval" >> "$GITHUB_PATH"
           for t in cmake ninja pkgconf zstd dtc mcopy bison unifdef; do command -v "$t" >/dev/null || { echo "missing $t" >&2; exit 1; }; done
           BISON_PREFIX=$(brew --prefix bison)
           # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
