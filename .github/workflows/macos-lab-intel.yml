@@ -221,7 +221,10 @@ jobs:
         run: |
           [ -f "$WORK_DIR/runtime/data.dbr" ] && exit 0
           dl="$RUNNER_TEMP/seed-artifact"; mkdir -p "$dl"
-          gh run download 50551768700 -R "$GITHUB_REPOSITORY" -n sheng-macos-27-16k -D "$dl"
+          if ! gh run download 50551768700 -R "$GITHUB_REPOSITORY" -n sheng-macos-27-16k -D "$dl"; then
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=installed-data-seed&per_page=1" -q '.artifacts[0].workflow_run.id')
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n installed-data-seed -D "$dl"
+          fi
           mkdir -p "$WORK_DIR/runtime"
           mv "$dl/data.dbr" "$WORK_DIR/runtime/data.dbr"
           rm -rf "$dl"
@@ -237,6 +240,14 @@ jobs:
           got=$(shasum -a 256 "$seed" | awk '{print $1}')
           echo "Data seed $got"
           [ "$got" = "$EXPECTED_SEED" ] || { echo "::error::Data seed $got is not the installed one ($EXPECTED_SEED)"; exit 1; }
+
+      - name: Keep the installed Data seed as an artifact (30 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-data-seed
+          path: ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+          retention-days: 30
+          if-no-files-found: error
 
       - name: Map Apple-silicon Homebrew paths to this Intel runner
         run: |
@@ -327,24 +338,24 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Install a newer llvm-nm (LLVM 21, conda-forge)
+      - name: Install a newer llvm-nm (LLVM 23, conda-forge)
         # Homebrew's llvm@20 llvm-nm aborts on the kernel collection of the current core (XnuPrelink __NATIVE_RODATA);
-        # a wrapper first on PATH runs LLVM 21's llvm-nm, then llvm@20's, then Xcode's nm.
+        # a wrapper first on PATH runs LLVM 23's llvm-nm, then llvm@20's, then Xcode's nm.
         run: |
           set -euo pipefail
-          tools="$HOME/.local/llvm21"
+          tools="$HOME/.local/llvm23"
           cd "$RUNNER_TEMP"
           curl -fsSL https://micro.mamba.pm/api/micromamba/osx-64/latest | tar -xj bin/micromamba
-          ./bin/micromamba create -y -q -r "$RUNNER_TEMP/mamba" -p "$tools" -c conda-forge 'llvm-tools=21'
+          ./bin/micromamba create -y -q -r "$RUNNER_TEMP/mamba" -p "$tools" -c conda-forge 'llvm-tools=23.1.7'
           "$tools/bin/llvm-nm" --version | head -2
           wrap="$HOME/.local/nm-wrap"; mkdir -p "$wrap"
           cat > "$wrap/llvm-nm" <<'NM'
           #!/bin/bash
           out=$(mktemp); err=$(mktemp); trap 'rm -f "$out" "$err"' EXIT
-          for nm in "$HOME/.local/llvm21/bin/llvm-nm" /usr/local/opt/llvm/bin/llvm-nm "$(xcrun -f nm 2>/dev/null)"; do
+          for nm in "$HOME/.local/llvm23/bin/llvm-nm" /usr/local/opt/llvm/bin/llvm-nm "$(xcrun -f nm 2>/dev/null)"; do
             [ -x "$nm" ] || continue
             if "$nm" "$@" >"$out" 2>"$err"; then cat "$out"; cat "$err" >&2; exit 0; fi
-            echo "llvm-nm wrapper: $nm failed ($?), trying the next" >&2
+            rc=$?; echo "llvm-nm wrapper: $nm failed ($rc): $(head -c 600 "$err")" >&2
           done
           cat "$err" >&2; exit 1
           NM
