@@ -78,7 +78,7 @@ jobs:
             fi
           }
           CORE_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_CORE_REF")
-          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "bb5a94e9436866d5ed7327c5229421c84f547f07")
+          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "db624fa171b0a414a6fd400b20a479749941d123")
           CFG_DIR=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k" || echo "sheng_macos")
           DEFCONFIG=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k_defconfig" || echo "sheng_macos_defconfig")
           {
@@ -214,14 +214,14 @@ jobs:
             device/.cache/firmware
 
       - name: Fetch the installed Data seed from its build's artifact when no cache carries it
-        # Caches are per branch; run 50498546231 (update-v3) made the seed the tablet was initialized from.
+        # Caches are per branch; run 50551768700 (update-v3, v4) carries the seed the tablet was initialized from (made by run 50498546231).
         env:
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
           GH_TOKEN: ${{ github.token }}
         run: |
           [ -f "$WORK_DIR/runtime/data.dbr" ] && exit 0
           dl="$RUNNER_TEMP/seed-artifact"; mkdir -p "$dl"
-          gh run download 50498546231 -R "$GITHUB_REPOSITORY" -n sheng-macos-27-16k -D "$dl"
+          gh run download 50551768700 -R "$GITHUB_REPOSITORY" -n sheng-macos-27-16k -D "$dl"
           mkdir -p "$WORK_DIR/runtime"
           mv "$dl/data.dbr" "$WORK_DIR/runtime/data.dbr"
           rm -rf "$dl"
