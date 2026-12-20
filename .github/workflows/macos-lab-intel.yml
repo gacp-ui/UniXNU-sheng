@@ -327,6 +327,32 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
+      - name: Install a newer llvm-nm (LLVM 21, conda-forge)
+        # Homebrew's llvm@20 llvm-nm aborts on the kernel collection of the current core (XnuPrelink __NATIVE_RODATA);
+        # a wrapper first on PATH runs LLVM 21's llvm-nm, then llvm@20's, then Xcode's nm.
+        run: |
+          set -euo pipefail
+          tools="$HOME/.local/llvm21"
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://micro.mamba.pm/api/micromamba/osx-64/latest | tar -xj bin/micromamba
+          ./bin/micromamba create -y -q -r "$RUNNER_TEMP/mamba" -p "$tools" -c conda-forge 'llvm-tools=21'
+          "$tools/bin/llvm-nm" --version | head -2
+          wrap="$HOME/.local/nm-wrap"; mkdir -p "$wrap"
+          cat > "$wrap/llvm-nm" <<'NM'
+          #!/bin/bash
+          out=$(mktemp); err=$(mktemp); trap 'rm -f "$out" "$err"' EXIT
+          for nm in "$HOME/.local/llvm21/bin/llvm-nm" /usr/local/opt/llvm/bin/llvm-nm "$(xcrun -f nm 2>/dev/null)"; do
+            [ -x "$nm" ] || continue
+            if "$nm" "$@" >"$out" 2>"$err"; then cat "$out"; cat "$err" >&2; exit 0; fi
+            echo "llvm-nm wrapper: $nm failed ($?), trying the next" >&2
+          done
+          cat "$err" >&2; exit 1
+          NM
+          sed -i '' 's/^          //' "$wrap/llvm-nm"
+          chmod +x "$wrap/llvm-nm"
+          head -2 "$wrap/llvm-nm"
+          echo "$wrap" >> "$GITHUB_PATH"
+
       - name: Identify kernel SDK cache
         id: kernel-sdk
         env:
