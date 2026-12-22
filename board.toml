@@ -302,8 +302,8 @@ ramdisk_max_bytes = 199229440
 "variants" = [
   { id = "balanced", title = "macOS - Balanced 120 Hz", args = ["cpufreq-min=1000", "cpufreq-e-min=1200", "cpufreq-frame-pct=80", "gpu-dcvs-min=5"] },
   { id = "perf120", title = "macOS - Performance 120 Hz", args = ["cpufreq-min=2000", "cpufreq-e-min=1800", "cpufreq-frame-pct=100", "gpu-dcvs-min=8"] },
-  { id = "perf60", title = "macOS - Performance 60 Hz (steady)", args = ["vsync=60", "cpufreq-min=2000", "cpufreq-e-min=1800", "cpufreq-frame-pct=100", "gpu-dcvs-min=8"] },
   { id = "saver60", title = "macOS - Battery saver 60 Hz", args = ["vsync=60"] },
+  { id = "keystore", title = "TEST - Apple Keystore 120 Hz", args = ["aks-keybag=1"] },
 ]
 # The macOS kernel collection, Data seed, and GPU addon (NativeMetal direct Adreno 740 Metal plugin, zlib-compressed).
 # iPadOS 17 and 26 images boot on this device with 208 MiB.
