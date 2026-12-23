@@ -118,6 +118,14 @@ jobs:
           repository: UniXNU/NativeMetal
           ref: ${{ steps.refs.outputs.nativemetal_ref }}
           path: NativeMetal
+      - name: Build the EDK II host tools one at a time
+        # macOS make has no grouped targets, so a parallel VfrCompile build runs dlg several times on the same VfrLexer.cpp.
+        run: |
+          f=UniXNU/package/build.sh
+          grep -q 'BaseTools/Source/C" -j"$JOBS"' "$f"
+          sed -i '' 's#BaseTools/Source/C" -j"$JOBS"#BaseTools/Source/C" -j1#' "$f"
+          grep -n 'BaseTools/Source/C" -j1' "$f"
+
       - name: Check out firmware sources
         uses: actions/checkout@v4
         with:
