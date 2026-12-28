@@ -78,7 +78,7 @@ jobs:
             fi
           }
           CORE_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_CORE_REF")
-          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "7b8620cbd28a257d87d67d1ce3298dd4ad7f8911")
+          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "6e484f522ef620d1fa93a58a32f3f27ea054b43e")
           CFG_DIR=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k" || echo "sheng_macos")
           DEFCONFIG=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k_defconfig" || echo "sheng_macos_defconfig")
           {
